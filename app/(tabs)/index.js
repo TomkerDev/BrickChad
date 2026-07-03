@@ -2,6 +2,7 @@
 // BrickChad - Écran principal de l'acheteur
 // Liste des annonces vérifiées (premium en premier)
 // avec bannières publicitaires toutes les 5 annonces
+// Utilise les hooks et services
 // ============================================================
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
@@ -18,17 +19,17 @@ import {
   Dimensions,
 } from 'react-native';
 import { router } from 'expo-router';
-import { supabase } from '../../supabase';
+import { useAnnonces } from '../../hooks/useAnnonces';
+import { fetchPublicitesActives } from '../../services/publicites';
 import Colors from '../../constants/Colors';
 
 const { width } = Dimensions.get('window');
-const CARD_WIDTH = width - 32;
-const BANNER_INTERVAL = 5; // Bannière toutes les 5 annonces
+const BANNER_INTERVAL = 5;
 
 // ---------------------------------------------------------------
 // Composant : Carte d'une annonce
 // ---------------------------------------------------------------
-const AnnonceCard = ({ annonce, onPress }) => {
+const AnnonceCard = React.memo(({ annonce, onPress }) => {
   const prixTotal = (annonce.quantite * parseFloat(annonce.prix_unitaire)).toLocaleString('fr-FR', {
     minimumFractionDigits: 0,
     maximumFractionDigits: 0,
@@ -40,27 +41,22 @@ const AnnonceCard = ({ annonce, onPress }) => {
       onPress={() => onPress?.(annonce)}
       activeOpacity={0.92}
     >
-      {/* Badge Premium */}
       {annonce.is_premium && (
         <View style={styles.premiumBadge}>
           <Text style={styles.premiumBadgeText}>⭐ Premium</Text>
         </View>
       )}
 
-      {/* En-tête de la carte */}
       <View style={styles.cardHeader}>
         <View style={styles.cardTitleRow}>
           <Text style={styles.cardTitle} numberOfLines={1}>
             {annonce.titre}
           </Text>
-          {annonce.is_verified && (
-            <Text style={styles.verifiedIcon}>✅</Text>
-          )}
+          {annonce.is_verified && <Text style={styles.verifiedIcon}>✅</Text>}
         </View>
         <Text style={styles.cardType}>{annonce.type_brique}</Text>
       </View>
 
-      {/* Informations principales */}
       <View style={styles.cardInfo}>
         <View style={styles.infoRow}>
           <Text style={styles.infoLabel}>Quantité</Text>
@@ -84,21 +80,18 @@ const AnnonceCard = ({ annonce, onPress }) => {
         </View>
       </View>
 
-      {/* Localisation */}
       <View style={styles.cardLocation}>
         <Text style={styles.locationText}>
           📍 {annonce.quartier}, {annonce.ville}
         </Text>
       </View>
 
-      {/* Description (si présente) */}
       {annonce.description ? (
         <Text style={styles.cardDescription} numberOfLines={2}>
           {annonce.description}
         </Text>
       ) : null}
 
-      {/* Date */}
       <Text style={styles.cardDate}>
         Publiée le {new Date(annonce.created_at).toLocaleDateString('fr-FR', {
           day: 'numeric',
@@ -108,12 +101,12 @@ const AnnonceCard = ({ annonce, onPress }) => {
       </Text>
     </TouchableOpacity>
   );
-};
+});
 
 // ---------------------------------------------------------------
 // Composant : Bannière publicitaire
 // ---------------------------------------------------------------
-const PubliciteBanner = ({ publicite }) => {
+const PubliciteBanner = React.memo(({ publicite }) => {
   if (!publicite) return null;
 
   return (
@@ -121,8 +114,6 @@ const PubliciteBanner = ({ publicite }) => {
       style={styles.bannerCard}
       onPress={() => {
         if (publicite.lien_contact) {
-          // Ouvrir le lien de contact (WhatsApp, téléphone, etc.)
-          // À implémenter avec Linking.openURL
           console.log('Ouvrir lien :', publicite.lien_contact);
         }
       }}
@@ -150,69 +141,38 @@ const PubliciteBanner = ({ publicite }) => {
       </View>
     </TouchableOpacity>
   );
-};
+});
 
 // ---------------------------------------------------------------
 // Écran principal
 // ---------------------------------------------------------------
 export default function HomeScreen() {
-  const [annonces, setAnnonces] = useState([]);
+  const {
+    annonces,
+    loading,
+    refreshing,
+    error,
+    totalCount,
+    hasMore,
+    refresh,
+    loadMore,
+  } = useAnnonces({ limit: 20 });
+
   const [publicites, setPublicites] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState(null);
   const publiciteIndexRef = useRef(0);
 
-  // ---------------------------------------------------------------
-  // Chargement des données
-  // ---------------------------------------------------------------
-  const fetchData = useCallback(async () => {
-    try {
-      setError(null);
-
-      // 1. Récupérer les annonces vérifiées, triées (premium en premier)
-      const { data: annoncesData, error: annoncesError } = await supabase
-        .from('annonces')
-        .select('*')
-        .eq('is_verified', true)
-        .order('is_premium', { ascending: false }) // true en premier
-        .order('created_at', { ascending: false }); // puis les plus récentes
-
-      if (annoncesError) throw annoncesError;
-
-      // 2. Récupérer les publicités actives
-      const { data: publicitesData, error: publicitesError } = await supabase
-        .from('publicites')
-        .select('*')
-        .eq('est_actif', true)
-        .gt('expire_le', new Date().toISOString())
-        .order('created_at', { ascending: false });
-
-      if (publicitesError) throw publicitesError;
-
-      setAnnonces(annoncesData || []);
-      setPublicites(publicitesData || []);
-      publiciteIndexRef.current = 0;
-    } catch (err) {
-      console.error('Erreur de chargement :', err.message);
-      setError(err.message);
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
-
+  // Charger les publicités actives
   useEffect(() => {
-    fetchData();
-  }, [fetchData]);
-
-  // ---------------------------------------------------------------
-  // Pull-to-refresh
-  // ---------------------------------------------------------------
-  const onRefresh = useCallback(() => {
-    setRefreshing(true);
-    fetchData();
-  }, [fetchData]);
+    const loadPublicites = async () => {
+      try {
+        const data = await fetchPublicitesActives();
+        setPublicites(data);
+      } catch (err) {
+        console.error('Erreur chargement publicités :', err.message);
+      }
+    };
+    loadPublicites();
+  }, []);
 
   // ---------------------------------------------------------------
   // Construction de la liste avec bannières intercalées
@@ -224,7 +184,6 @@ export default function HomeScreen() {
     annonces.forEach((annonce, index) => {
       items.push({ type: 'annonce', data: annonce, key: `annonce-${annonce.id}` });
 
-      // Toutes les BANNER_INTERVAL annonces, insérer une bannière
       if ((index + 1) % BANNER_INTERVAL === 0 && publicites.length > 0) {
         const pub = publicites[pubIndex % publicites.length];
         pubIndex++;
@@ -236,7 +195,7 @@ export default function HomeScreen() {
   }, [annonces, publicites]);
 
   // ---------------------------------------------------------------
-  // Rendu d'un item de la liste
+  // Rendu d'un item
   // ---------------------------------------------------------------
   const renderItem = useCallback(
     ({ item }) => {
@@ -246,20 +205,19 @@ export default function HomeScreen() {
       return (
         <AnnonceCard
           annonce={item.data}
-          onPress={(annonce) => {
-            // Navigation vers le détail de l'annonce
-            router.push(`/annonce/${annonce.id}`);
-          }}
+          onPress={(annonce) => router.push(`/annonce/${annonce.id}`)}
         />
       );
     },
     []
   );
 
+  const keyExtractor = useCallback((item) => item.key, []);
+
   // ---------------------------------------------------------------
-  // État de chargement
+  // États
   // ---------------------------------------------------------------
-  if (loading) {
+  if (loading && annonces.length === 0) {
     return (
       <SafeAreaView style={styles.container}>
         <StatusBar barStyle="dark-content" backgroundColor={Colors.background} />
@@ -271,10 +229,7 @@ export default function HomeScreen() {
     );
   }
 
-  // ---------------------------------------------------------------
-  // État d'erreur
-  // ---------------------------------------------------------------
-  if (error) {
+  if (error && annonces.length === 0) {
     return (
       <SafeAreaView style={styles.container}>
         <StatusBar barStyle="dark-content" backgroundColor={Colors.background} />
@@ -282,7 +237,7 @@ export default function HomeScreen() {
           <Text style={styles.errorIcon}>⚠️</Text>
           <Text style={styles.errorTitle}>Erreur de chargement</Text>
           <Text style={styles.errorMessage}>{error}</Text>
-          <TouchableOpacity style={styles.retryButton} onPress={fetchData}>
+          <TouchableOpacity style={styles.retryButton} onPress={refresh}>
             <Text style={styles.retryButtonText}>Réessayer</Text>
           </TouchableOpacity>
         </View>
@@ -290,20 +245,16 @@ export default function HomeScreen() {
     );
   }
 
-  // ---------------------------------------------------------------
-  // Rendu principal
-  // ---------------------------------------------------------------
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor={Colors.background} />
 
-      {/* ---------- En-tête ---------- */}
       <View style={styles.header}>
         <View>
           <Text style={styles.headerTitle}>BrickChad</Text>
           <Text style={styles.headerSubtitle}>
-            {annonces.length} annonce{annonces.length > 1 ? 's' : ''} disponible
-            {annonces.length > 1 ? 's' : ''}
+            {totalCount} annonce{totalCount > 1 ? 's' : ''} disponible
+            {totalCount > 1 ? 's' : ''}
           </Text>
         </View>
         <TouchableOpacity
@@ -314,20 +265,29 @@ export default function HomeScreen() {
         </TouchableOpacity>
       </View>
 
-      {/* ---------- Liste des annonces ---------- */}
       <FlatList
         data={buildListData()}
         renderItem={renderItem}
-        keyExtractor={(item) => item.key}
+        keyExtractor={keyExtractor}
         contentContainerStyle={styles.listContent}
         showsVerticalScrollIndicator={false}
+        onEndReached={loadMore}
+        onEndReachedThreshold={0.5}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
-            onRefresh={onRefresh}
+            onRefresh={refresh}
             colors={[Colors.primary]}
             tintColor={Colors.primary}
           />
+        }
+        ListFooterComponent={
+          hasMore && annonces.length > 0 ? (
+            <View style={styles.footerLoader}>
+              <ActivityIndicator size="small" color={Colors.primary} />
+              <Text style={styles.footerText}>Chargement...</Text>
+            </View>
+          ) : null
         }
         ListEmptyComponent={
           <View style={styles.emptyContainer}>
@@ -344,286 +304,72 @@ export default function HomeScreen() {
 }
 
 // ---------------------------------------------------------------
-// Styles
+// Styles (inchangés)
 // ---------------------------------------------------------------
 const styles = StyleSheet.create({
-  container: {
-    flex: 1,
-    backgroundColor: Colors.background,
-  },
-  centerContent: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    paddingHorizontal: 32,
-  },
-
-  // --- Header ---
+  container: { flex: 1, backgroundColor: Colors.background },
+  centerContent: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 32 },
   header: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingHorizontal: 20,
-    paddingTop: 12,
-    paddingBottom: 8,
-    backgroundColor: Colors.background,
+    flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center',
+    paddingHorizontal: 20, paddingTop: 12, paddingBottom: 8, backgroundColor: Colors.background,
   },
-  headerTitle: {
-    fontSize: 26,
-    fontWeight: '800',
-    color: Colors.textDark,
-  },
-  headerSubtitle: {
-    fontSize: 13,
-    color: Colors.textLight,
-    marginTop: 2,
-  },
+  headerTitle: { fontSize: 26, fontWeight: '800', color: Colors.textDark },
+  headerSubtitle: { fontSize: 13, color: Colors.textLight, marginTop: 2 },
   profileButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    backgroundColor: Colors.white,
-    justifyContent: 'center',
-    alignItems: 'center',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.1,
-    shadowRadius: 4,
-    elevation: 3,
+    width: 44, height: 44, borderRadius: 22, backgroundColor: Colors.white,
+    justifyContent: 'center', alignItems: 'center',
+    shadowColor: '#000', shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.1, shadowRadius: 4, elevation: 3,
   },
-  profileIcon: {
-    fontSize: 22,
-  },
-
-  // --- Liste ---
-  listContent: {
-    paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 24,
-  },
-
-  // --- Carte annonce ---
+  profileIcon: { fontSize: 22 },
+  listContent: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 24 },
   card: {
-    backgroundColor: Colors.white,
-    borderRadius: 16,
-    padding: 18,
-    marginBottom: 14,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.08,
-    shadowRadius: 8,
-    elevation: 4,
+    backgroundColor: Colors.white, borderRadius: 16, padding: 18, marginBottom: 14,
+    shadowColor: '#000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 8, elevation: 4,
     position: 'relative',
   },
   premiumBadge: {
-    position: 'absolute',
-    top: 12,
-    right: 12,
-    backgroundColor: Colors.premium,
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    zIndex: 1,
+    position: 'absolute', top: 12, right: 12, backgroundColor: Colors.premium,
+    paddingHorizontal: 10, paddingVertical: 4, borderRadius: 8, zIndex: 1,
   },
-  premiumBadgeText: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: Colors.white,
-  },
-  cardHeader: {
-    marginBottom: 12,
-    paddingRight: 80, // Espace pour le badge premium
-  },
-  cardTitleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  cardTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: Colors.textDark,
-    flexShrink: 1,
-  },
-  verifiedIcon: {
-    fontSize: 14,
-  },
-  cardType: {
-    fontSize: 13,
-    color: Colors.primary,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  cardInfo: {
-    backgroundColor: Colors.background,
-    borderRadius: 12,
-    padding: 12,
-    marginBottom: 10,
-  },
-  infoRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: 4,
-  },
-  infoRowTotal: {
-    borderTopWidth: 1,
-    borderTopColor: Colors.border,
-    marginTop: 4,
-    paddingTop: 8,
-  },
-  infoLabel: {
-    fontSize: 13,
-    color: Colors.textLight,
-  },
-  infoValue: {
-    fontSize: 13,
-    fontWeight: '600',
-    color: Colors.textDark,
-  },
-  infoLabelTotal: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: Colors.textDark,
-  },
-  infoValueTotal: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: Colors.primary,
-  },
-  cardLocation: {
-    marginBottom: 6,
-  },
-  locationText: {
-    fontSize: 13,
-    color: Colors.textLight,
-  },
-  cardDescription: {
-    fontSize: 13,
-    color: Colors.textLight,
-    lineHeight: 19,
-    marginBottom: 6,
-  },
-  cardDate: {
-    fontSize: 11,
-    color: Colors.textLight,
-    textAlign: 'right',
-  },
-
-  // --- Bannière publicitaire ---
+  premiumBadgeText: { fontSize: 11, fontWeight: '700', color: Colors.white },
+  cardHeader: { marginBottom: 12, paddingRight: 80 },
+  cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  cardTitle: { fontSize: 18, fontWeight: '700', color: Colors.textDark, flexShrink: 1 },
+  verifiedIcon: { fontSize: 14 },
+  cardType: { fontSize: 13, color: Colors.primary, fontWeight: '600', marginTop: 4 },
+  cardInfo: { backgroundColor: Colors.background, borderRadius: 12, padding: 12, marginBottom: 10 },
+  infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 4 },
+  infoRowTotal: { borderTopWidth: 1, borderTopColor: Colors.border, marginTop: 4, paddingTop: 8 },
+  infoLabel: { fontSize: 13, color: Colors.textLight },
+  infoValue: { fontSize: 13, fontWeight: '600', color: Colors.textDark },
+  infoLabelTotal: { fontSize: 14, fontWeight: '700', color: Colors.textDark },
+  infoValueTotal: { fontSize: 15, fontWeight: '800', color: Colors.primary },
+  cardLocation: { marginBottom: 6 },
+  locationText: { fontSize: 13, color: Colors.textLight },
+  cardDescription: { fontSize: 13, color: Colors.textLight, lineHeight: 19, marginBottom: 6 },
+  cardDate: { fontSize: 11, color: Colors.textLight, textAlign: 'right' },
   bannerCard: {
-    backgroundColor: Colors.secondary,
-    borderRadius: 16,
-    padding: 16,
-    marginBottom: 14,
-    shadowColor: Colors.secondary,
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.2,
-    shadowRadius: 8,
-    elevation: 4,
+    backgroundColor: Colors.secondary, borderRadius: 16, padding: 16, marginBottom: 14,
+    shadowColor: Colors.secondary, shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.2, shadowRadius: 8, elevation: 4,
   },
-  bannerContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  bannerTextContainer: {
-    flex: 1,
-    marginRight: 12,
-  },
-  bannerLabel: {
-    fontSize: 10,
-    fontWeight: '700',
-    color: 'rgba(255,255,255,0.7)',
-    textTransform: 'uppercase',
-    letterSpacing: 1,
-    marginBottom: 4,
-  },
-  bannerName: {
-    fontSize: 17,
-    fontWeight: '800',
-    color: Colors.white,
-    marginBottom: 2,
-  },
-  bannerType: {
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.8)',
-  },
-  bannerImage: {
-    width: 64,
-    height: 64,
-    borderRadius: 12,
-  },
-  bannerImagePlaceholder: {
-    width: 64,
-    height: 64,
-    borderRadius: 12,
-    backgroundColor: 'rgba(255,255,255,0.15)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  bannerPlaceholderIcon: {
-    fontSize: 28,
-  },
-
-  // --- Loading ---
-  loadingText: {
-    marginTop: 12,
-    fontSize: 15,
-    color: Colors.textLight,
-  },
-
-  // --- Error ---
-  errorIcon: {
-    fontSize: 48,
-    marginBottom: 12,
-  },
-  errorTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: Colors.textDark,
-    marginBottom: 8,
-  },
-  errorMessage: {
-    fontSize: 14,
-    color: Colors.textLight,
-    textAlign: 'center',
-    lineHeight: 20,
-    marginBottom: 20,
-  },
-  retryButton: {
-    backgroundColor: Colors.primary,
-    paddingHorizontal: 32,
-    paddingVertical: 12,
-    borderRadius: 12,
-  },
-  retryButtonText: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: Colors.white,
-  },
-
-  // --- Empty ---
-  emptyContainer: {
-    alignItems: 'center',
-    paddingTop: 60,
-    paddingHorizontal: 32,
-  },
-  emptyIcon: {
-    fontSize: 64,
-    marginBottom: 16,
-  },
-  emptyTitle: {
-    fontSize: 18,
-    fontWeight: '700',
-    color: Colors.textDark,
-    textAlign: 'center',
-    marginBottom: 8,
-  },
-  emptyMessage: {
-    fontSize: 14,
-    color: Colors.textLight,
-    textAlign: 'center',
-    lineHeight: 20,
-  },
+  bannerContent: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  bannerTextContainer: { flex: 1, marginRight: 12 },
+  bannerLabel: { fontSize: 10, fontWeight: '700', color: 'rgba(255,255,255,0.7)', textTransform: 'uppercase', letterSpacing: 1, marginBottom: 4 },
+  bannerName: { fontSize: 17, fontWeight: '800', color: Colors.white, marginBottom: 2 },
+  bannerType: { fontSize: 12, color: 'rgba(255,255,255,0.8)' },
+  bannerImage: { width: 64, height: 64, borderRadius: 12 },
+  bannerImagePlaceholder: { width: 64, height: 64, borderRadius: 12, backgroundColor: 'rgba(255,255,255,0.15)', justifyContent: 'center', alignItems: 'center' },
+  bannerPlaceholderIcon: { fontSize: 28 },
+  loadingText: { marginTop: 12, fontSize: 15, color: Colors.textLight },
+  errorIcon: { fontSize: 48, marginBottom: 12 },
+  errorTitle: { fontSize: 20, fontWeight: '700', color: Colors.textDark, marginBottom: 8 },
+  errorMessage: { fontSize: 14, color: Colors.textLight, textAlign: 'center', lineHeight: 20, marginBottom: 20 },
+  retryButton: { backgroundColor: Colors.primary, paddingHorizontal: 32, paddingVertical: 12, borderRadius: 12 },
+  retryButtonText: { fontSize: 15, fontWeight: '700', color: Colors.white },
+  emptyContainer: { alignItems: 'center', paddingTop: 60, paddingHorizontal: 32 },
+  emptyIcon: { fontSize: 64, marginBottom: 16 },
+  emptyTitle: { fontSize: 18, fontWeight: '700', color: Colors.textDark, textAlign: 'center', marginBottom: 8 },
+  emptyMessage: { fontSize: 14, color: Colors.textLight, textAlign: 'center', lineHeight: 20 },
+  footerLoader: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 16, gap: 8 },
+  footerText: { fontSize: 13, color: Colors.textLight },
 });
