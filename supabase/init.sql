@@ -446,7 +446,79 @@ CREATE POLICY "Seuls les admins suppriment les notifications"
 
 
 -- ============================================================
--- 7. Politique de stockage pour les uploads d'images (bucket)
+-- 7. TABLE : avis
+--    Système de notation entre acheteurs et vendeurs
+-- ============================================================
+CREATE TABLE public.avis (
+    id              UUID            PRIMARY KEY DEFAULT gen_random_uuid(),
+    transaction_id  UUID            NOT NULL REFERENCES public.transactions(id) ON DELETE CASCADE,
+    note_auteur_id  UUID            NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    note_cible_id   UUID            NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    note            INTEGER         NOT NULL CHECK (note >= 1 AND note <= 5),
+    commentaire     TEXT,
+    created_at      TIMESTAMPTZ     NOT NULL DEFAULT now(),
+    UNIQUE(transaction_id, note_auteur_id) -- Un seul avis par transaction
+);
+
+-- Index
+CREATE INDEX idx_avis_cible   ON public.avis(note_cible_id);
+CREATE INDEX idx_avis_auteur  ON public.avis(note_auteur_id);
+CREATE INDEX idx_avis_note    ON public.avis(note);
+
+-- --- RLS : avis ---
+ALTER TABLE public.avis ENABLE ROW LEVEL SECURITY;
+
+-- Politique 1 : tout le monde peut voir les avis
+CREATE POLICY "Tout le monde peut voir les avis"
+    ON public.avis FOR SELECT
+    USING (true);
+
+-- Politique 2 : un utilisateur peut créer un avis (uniquement pour lui-même)
+CREATE POLICY "Un utilisateur peut créer un avis"
+    ON public.avis FOR INSERT
+    WITH CHECK (auth.uid() = note_auteur_id);
+
+-- Politique 3 : modification interdite (un avis ne se modifie pas)
+CREATE POLICY "Aucune modification d avis"
+    ON public.avis FOR UPDATE
+    USING (false);
+
+-- Politique 4 : suppression par l'auteur ou admin
+CREATE POLICY "L auteur ou admin supprime un avis"
+    ON public.avis FOR DELETE
+    USING (
+        auth.uid() = note_auteur_id
+        OR EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
+
+-- Fonction : calculer la note moyenne d'un utilisateur
+CREATE OR REPLACE FUNCTION public.get_note_moyenne(user_id UUID)
+RETURNS NUMERIC(3,2)
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT ROUND(COALESCE(AVG(note), 0)::NUMERIC, 2)
+    FROM public.avis
+    WHERE note_cible_id = user_id;
+$$;
+
+-- Fonction : compter le nombre d'avis d'un utilisateur
+CREATE OR REPLACE FUNCTION public.count_avis(user_id UUID)
+RETURNS INTEGER
+LANGUAGE sql
+STABLE
+AS $$
+    SELECT COUNT(*)::INTEGER
+    FROM public.avis
+    WHERE note_cible_id = user_id;
+$$;
+
+
+-- ============================================================
+-- 8. Politique de stockage pour les uploads d'images (bucket)
 --    Décommenter si vous utilisez le storage Supabase
 -- ============================================================
 -- INSERT INTO storage.buckets (id, name, public)
