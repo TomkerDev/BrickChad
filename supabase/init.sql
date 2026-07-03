@@ -266,7 +266,187 @@ AS $$
 $$;
 
 -- ============================================================
--- 5. Politique de stockage pour les uploads d'images (bucket)
+-- 5. TABLE : transactions
+--    Enregistre les achats effectués sur une annonce
+-- ============================================================
+CREATE TABLE public.transactions (
+    id                  UUID            PRIMARY KEY DEFAULT gen_random_uuid(),
+    annonce_id          UUID            NOT NULL REFERENCES public.annonces(id) ON DELETE CASCADE,
+    acheteur_id         UUID            NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    quantite_achetee    INTEGER         NOT NULL CHECK (quantite_achetee > 0),
+    montant_total       NUMERIC(12, 2)  NOT NULL CHECK (montant_total >= 0),
+    commission_app      NUMERIC(12, 2)  NOT NULL DEFAULT 0,
+    statut              TEXT            NOT NULL DEFAULT 'en_attente'
+                                        CHECK (statut IN ('en_attente', 'confirmee', 'livree', 'annulee')),
+    code_otp_livraison  TEXT,
+    created_at          TIMESTAMPTZ     NOT NULL DEFAULT now(),
+    updated_at          TIMESTAMPTZ     NOT NULL DEFAULT now()
+);
+
+-- Index
+CREATE INDEX idx_transactions_annonce   ON public.transactions(annonce_id);
+CREATE INDEX idx_transactions_acheteur  ON public.transactions(acheteur_id);
+CREATE INDEX idx_transactions_statut    ON public.transactions(statut);
+CREATE INDEX idx_transactions_created   ON public.transactions(created_at DESC);
+
+-- Trigger updated_at
+CREATE TRIGGER trg_transactions_updated_at
+    BEFORE UPDATE ON public.transactions
+    FOR EACH ROW
+    EXECUTE FUNCTION public.handle_updated_at();
+
+-- ------------------------------------------------------------
+-- Trigger 1 : calcule automatiquement 5% de commission
+--             sur le montant_total avant chaque insertion
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.calculer_commission()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.commission_app := ROUND(NEW.montant_total * 0.05, 2);
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+CREATE TRIGGER trg_transactions_commission
+    BEFORE INSERT ON public.transactions
+    FOR EACH ROW
+    EXECUTE FUNCTION public.calculer_commission();
+
+-- ------------------------------------------------------------
+-- Trigger 2 : génère un code OTP à 4 chiffres aléatoire
+--             lors de l'insertion
+-- ------------------------------------------------------------
+CREATE OR REPLACE FUNCTION public.generer_otp_livraison()
+RETURNS TRIGGER AS $$
+BEGIN
+    NEW.code_otp_livraison := LPAD(FLOOR(random() * 10000)::TEXT, 4, '0');
+    RETURN NEW;
+END;
+$$ LANGUAGE plpgsql SECURITY DEFINER;
+
+CREATE TRIGGER trg_transactions_otp
+    BEFORE INSERT ON public.transactions
+    FOR EACH ROW
+    EXECUTE FUNCTION public.generer_otp_livraison();
+
+-- --- RLS : transactions ---
+ALTER TABLE public.transactions ENABLE ROW LEVEL SECURITY;
+
+-- Politique 1 : l'acheteur et le vendeur voient leurs transactions
+CREATE POLICY "Acheteur et vendeur voient leurs transactions"
+    ON public.transactions
+    FOR SELECT
+    USING (
+        auth.uid() = acheteur_id
+        OR auth.uid() IN (
+            SELECT vendeur_id FROM public.annonces WHERE id = annonce_id
+        )
+        OR EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
+
+-- Politique 2 : un acheteur peut créer une transaction
+CREATE POLICY "Un acheteur peut créer une transaction"
+    ON public.transactions
+    FOR INSERT
+    WITH CHECK (
+        auth.uid() = acheteur_id
+        AND EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role IN ('acheteur', 'admin')
+        )
+    );
+
+-- Politique 3 : modification réservée au vendeur et à l'admin
+CREATE POLICY "Le vendeur ou l admin modifie la transaction"
+    ON public.transactions
+    FOR UPDATE
+    USING (
+        auth.uid() IN (
+            SELECT vendeur_id FROM public.annonces WHERE id = annonce_id
+        )
+        OR EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
+
+-- Politique 4 : suppression interdite (traçabilité)
+CREATE POLICY "Aucune suppression de transaction"
+    ON public.transactions
+    FOR DELETE
+    USING (false);
+
+
+-- ============================================================
+-- 6. TABLE : notifications
+--    Notifications push / in-app pour les utilisateurs
+-- ============================================================
+CREATE TABLE public.notifications (
+    id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID        NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+    titre       TEXT        NOT NULL,
+    message     TEXT        NOT NULL,
+    est_lu      BOOLEAN     NOT NULL DEFAULT false,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Index
+CREATE INDEX idx_notifications_user    ON public.notifications(user_id);
+CREATE INDEX idx_notifications_lu      ON public.notifications(est_lu) WHERE est_lu = false;
+CREATE INDEX idx_notifications_created  ON public.notifications(created_at DESC);
+
+-- --- RLS : notifications ---
+ALTER TABLE public.notifications ENABLE ROW LEVEL SECURITY;
+
+-- Politique 1 : l'utilisateur voit ses propres notifications
+CREATE POLICY "Un utilisateur voit ses notifications"
+    ON public.notifications
+    FOR SELECT
+    USING (
+        auth.uid() = user_id
+        OR EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
+
+-- Politique 2 : création de notifications (backend / admin)
+CREATE POLICY "Création de notifications par le backend ou admin"
+    ON public.notifications
+    FOR INSERT
+    WITH CHECK (
+        EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+        -- On autorise aussi le service_role (backend) via une condition ouverte
+        OR current_setting('role', true) = 'service_role'
+    );
+
+-- Politique 3 : l'utilisateur peut marquer ses notifications comme lues
+CREATE POLICY "L utilisateur marque ses notifications comme lues"
+    ON public.notifications
+    FOR UPDATE
+    USING (auth.uid() = user_id)
+    WITH CHECK (auth.uid() = user_id AND (NEW.est_lu = true OR NEW.est_lu = OLD.est_lu));
+
+-- Politique 4 : suppression réservée aux admins
+CREATE POLICY "Seuls les admins suppriment les notifications"
+    ON public.notifications
+    FOR DELETE
+    USING (
+        EXISTS (
+            SELECT 1 FROM public.profiles
+            WHERE id = auth.uid() AND role = 'admin'
+        )
+    );
+
+
+-- ============================================================
+-- 7. Politique de stockage pour les uploads d'images (bucket)
 --    Décommenter si vous utilisez le storage Supabase
 -- ============================================================
 -- INSERT INTO storage.buckets (id, name, public)
