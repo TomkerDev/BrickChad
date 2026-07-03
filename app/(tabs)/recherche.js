@@ -1,19 +1,18 @@
 // ============================================================
-// BrickChad - Recherche d'annonces
+// BrickChad - Recherche d'annonces avec pagination
 // Filtres par mot-clé, ville, type de brique
 // ============================================================
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useRef, useMemo } from 'react';
 import {
   View, Text, TextInput, StyleSheet, TouchableOpacity, SafeAreaView,
-  StatusBar, FlatList, ActivityIndicator, ScrollView, Dimensions,
+  StatusBar, FlatList, ActivityIndicator, ScrollView,
 } from 'react-native';
 import { router } from 'expo-router';
 import { useSearchAnnonces } from '../../hooks/useAnnonces';
 import Colors from '../../constants/Colors';
 
-const { width } = Dimensions.get('window');
-
-const VILLES = ['', 'N\'Djamena', 'Moundou', 'Sarh', 'Abeche', 'Autre'];
+const ITEM_HEIGHT = 240; // Hauteur estimée d'une carte
+const VILLES = ['', "N'Djamena", 'Moundou', 'Sarh', 'Abeche', 'Autre'];
 const TYPES_BRIQUE = ['', 'Ciment', 'Terre cuite'];
 
 export default function RechercheScreen() {
@@ -22,18 +21,46 @@ export default function RechercheScreen() {
   const [selectedType, setSelectedType] = useState('');
   const [showVillePicker, setShowVillePicker] = useState(false);
   const [showTypePicker, setShowTypePicker] = useState(false);
+  const [searchPage, setSearchPage] = useState(0);
 
   const { results, loading, error, totalCount, hasSearched, search, reset } = useSearchAnnonces();
+  const flatListRef = useRef(null);
+  const allResultsRef = useRef([]); // Accumule tous les résultats paginés
 
-  const handleSearch = useCallback(() => {
+  // ---------------------------------------------------------------
+  // Recherche (réinitialise la pagination)
+  // ---------------------------------------------------------------
+  const handleSearch = useCallback((page = 0) => {
+    setSearchPage(page);
     search({
       query: query.trim() || undefined,
       ville: selectedVille || undefined,
       typeBrique: selectedType || undefined,
-      limit: 50,
+      limit: 20,
+      page,
     });
   }, [query, selectedVille, selectedType, search]);
 
+  // ---------------------------------------------------------------
+  // Pagination : charger plus de résultats
+  // ---------------------------------------------------------------
+  const handleLoadMore = useCallback(() => {
+    if (!loading && hasSearched && results.length < totalCount) {
+      const nextPage = searchPage + 1;
+      handleSearch(nextPage);
+    }
+  }, [loading, hasSearched, results.length, totalCount, searchPage, handleSearch]);
+
+  // ---------------------------------------------------------------
+  // Mémorisation : accumulateur de résultats
+  // ---------------------------------------------------------------
+  const displayData = useMemo(() => {
+    return results;
+  }, [results]);
+
+  // ---------------------------------------------------------------
+  // Rendu d'une carte annonce
+  // ---------------------------------------------------------------
   const renderAnnonce = useCallback(({ item }) => {
     const prixTotal = item.quantite * parseFloat(item.prix_unitaire);
     return (
@@ -46,9 +73,7 @@ export default function RechercheScreen() {
           <View style={styles.premiumBadge}><Text style={styles.premiumBadgeText}>⭐ Premium</Text></View>
         )}
         <View style={styles.cardHeader}>
-          <View style={styles.cardTitleRow}>
-            <Text style={styles.cardTitle} numberOfLines={1}>{item.titre}</Text>
-          </View>
+          <Text style={styles.cardTitle} numberOfLines={1}>{item.titre}</Text>
           <Text style={styles.cardType}>{item.type_brique}</Text>
         </View>
         <View style={styles.cardInfo}>
@@ -57,8 +82,8 @@ export default function RechercheScreen() {
             <Text style={styles.infoValue}>{item.quantite.toLocaleString('fr-FR')} unités</Text>
           </View>
           <View style={styles.infoRow}>
-            <Text style={styles.infoLabel}>Prix unitaire</Text>
-            <Text style={styles.infoValue}>{parseFloat(item.prix_unitaire).toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} FCFA</Text>
+            <Text style={styles.infoLabel}>Prix</Text>
+            <Text style={styles.infoValue}>{parseFloat(item.prix_unitaire).toLocaleString('fr-FR', { minimumFractionDigits: 0, maximumFractionDigits: 0 })} FCFA/unité</Text>
           </View>
           <View style={[styles.infoRow, styles.infoRowTotal]}>
             <Text style={styles.infoLabelTotal}>Total</Text>
@@ -70,6 +95,18 @@ export default function RechercheScreen() {
     );
   }, []);
 
+  // ---------------------------------------------------------------
+  // Optimisation FlatList : clé et layout
+  // ---------------------------------------------------------------
+  const keyExtractor = useCallback((item) => item.id, []);
+  const getItemLayout = useCallback(
+    (_, index) => ({ length: ITEM_HEIGHT, offset: ITEM_HEIGHT * index, index }),
+    []
+  );
+
+  // ---------------------------------------------------------------
+  // Sélecteurs personnalisés
+  // ---------------------------------------------------------------
   const renderPicker = (label, value, options, isOpen, onToggle, onSelect, placeholder) => (
     <View style={styles.pickerGroup}>
       <TouchableOpacity style={styles.pickerButton} onPress={onToggle} activeOpacity={0.8}>
@@ -101,8 +138,10 @@ export default function RechercheScreen() {
       <StatusBar barStyle="dark-content" backgroundColor={Colors.background} />
 
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Recherche</Text>
-        <Text style={styles.headerSubtitle}>{hasSearched ? `${totalCount} résultat${totalCount > 1 ? 's' : ''}` : 'Trouvez les meilleures briques'}</Text>
+        <Text style={styles.headerTitle}>🔍 Recherche</Text>
+        <Text style={styles.headerSubtitle}>
+          {hasSearched ? `${totalCount} résultat${totalCount > 1 ? 's' : ''}` : 'Trouvez les meilleures briques'}
+        </Text>
       </View>
 
       {/* Filtres */}
@@ -111,35 +150,46 @@ export default function RechercheScreen() {
           style={styles.searchInput}
           value={query}
           onChangeText={setQuery}
-          placeholder="🔍 Rechercher par mot-clé..."
+          placeholder="Rechercher par mot-clé..."
           placeholderTextColor={Colors.textLight}
           returnKeyType="search"
-          onSubmitEditing={handleSearch}
+          onSubmitEditing={() => handleSearch(0)}
         />
 
         <View style={styles.filtersRow}>
           <View style={styles.filterHalf}>
-            {renderPicker('Ville', selectedVille, VILLES, showVillePicker, () => { setShowVillePicker(!showVillePicker); setShowTypePicker(false); }, setSelectedVille, 'Toutes les villes')}
+            {renderPicker('Ville', selectedVille, VILLES, showVillePicker, 
+              () => { setShowVillePicker(!showVillePicker); setShowTypePicker(false); }, 
+              setSelectedVille, 'Toutes les villes')}
           </View>
           <View style={styles.filterHalf}>
-            {renderPicker('Type', selectedType, TYPES_BRIQUE, showTypePicker, () => { setShowTypePicker(!showTypePicker); setShowVillePicker(false); }, setSelectedType, 'Tous les types')}
+            {renderPicker('Type', selectedType, TYPES_BRIQUE, showTypePicker, 
+              () => { setShowTypePicker(!showTypePicker); setShowVillePicker(false); }, 
+              setSelectedType, 'Tous les types')}
           </View>
         </View>
 
-        <TouchableOpacity style={styles.searchButton} onPress={handleSearch} activeOpacity={0.85}>
-          {loading ? <ActivityIndicator color={Colors.white} size="small" /> : <Text style={styles.searchButtonText}>Rechercher</Text>}
+        <TouchableOpacity style={styles.searchButton} onPress={() => handleSearch(0)} activeOpacity={0.85}>
+          {loading && searchPage === 0 ? (
+            <ActivityIndicator color={Colors.white} size="small" />
+          ) : (
+            <Text style={styles.searchButtonText}>Rechercher</Text>
+          )}
         </TouchableOpacity>
 
         {hasSearched && (
-          <TouchableOpacity style={styles.resetButton} onPress={reset}>
+          <TouchableOpacity style={styles.resetButton} onPress={() => { reset(); setSearchPage(0); }}>
             <Text style={styles.resetButtonText}>Réinitialiser les filtres</Text>
           </TouchableOpacity>
         )}
       </View>
 
       {/* Résultats */}
-      {loading && hasSearched ? (
-        <View style={styles.centerContent}><ActivityIndicator size="large" color={Colors.primary} /></View>
+      {loading && searchPage === 0 ? (
+        <View style={styles.centerContent}>
+          <ActivityIndicator size="large" color={Colors.primary} />
+          <Text style={styles.loadingText}>Recherche en cours...</Text>
+        </View>
       ) : hasSearched && results.length === 0 ? (
         <View style={styles.emptyState}>
           <Text style={styles.emptyIcon}>🔍</Text>
@@ -148,12 +198,32 @@ export default function RechercheScreen() {
         </View>
       ) : (
         <FlatList
-          data={results}
+          ref={flatListRef}
+          data={displayData}
           renderItem={renderAnnonce}
-          keyExtractor={(item) => item.id}
+          keyExtractor={keyExtractor}
+          getItemLayout={getItemLayout}
           contentContainerStyle={styles.listContent}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
+          initialNumToRender={6}
+          maxToRenderPerBatch={8}
+          windowSize={5}
+          removeClippedSubviews={true}
+          onEndReached={handleLoadMore}
+          onEndReachedThreshold={0.5}
+          ListFooterComponent={
+            loading && searchPage > 0 ? (
+              <View style={styles.footerLoader}>
+                <ActivityIndicator size="small" color={Colors.primary} />
+                <Text style={styles.footerText}>Chargement...</Text>
+              </View>
+            ) : hasSearched && results.length < totalCount ? (
+              <TouchableOpacity style={styles.loadMoreButton} onPress={handleLoadMore}>
+                <Text style={styles.loadMoreText}>Charger plus d'annonces</Text>
+              </TouchableOpacity>
+            ) : null
+          }
         />
       )}
     </SafeAreaView>
@@ -186,12 +256,11 @@ const styles = StyleSheet.create({
   resetButton: { alignItems: 'center', paddingVertical: 6 },
   resetButtonText: { fontSize: 13, color: Colors.textLight, textDecorationLine: 'underline' },
   listContent: { paddingHorizontal: 16, paddingBottom: 24 },
-  card: { backgroundColor: Colors.white, borderRadius: 16, padding: 16, marginBottom: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 8, elevation: 4, position: 'relative' },
+  card: { backgroundColor: Colors.white, borderRadius: 16, padding: 16, marginBottom: 12, shadowColor: '#000', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.08, shadowRadius: 8, elevation: 4, position: 'relative', height: ITEM_HEIGHT - 12 },
   premiumBadge: { position: 'absolute', top: 10, right: 10, backgroundColor: Colors.premium, paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, zIndex: 1 },
   premiumBadgeText: { fontSize: 10, fontWeight: '700', color: Colors.white },
   cardHeader: { marginBottom: 8, paddingRight: 60 },
-  cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  cardTitle: { fontSize: 16, fontWeight: '700', color: Colors.textDark, flexShrink: 1 },
+  cardTitle: { fontSize: 16, fontWeight: '700', color: Colors.textDark },
   cardType: { fontSize: 12, color: Colors.primary, fontWeight: '600', marginTop: 2 },
   cardInfo: { backgroundColor: Colors.background, borderRadius: 10, padding: 10, marginBottom: 6 },
   infoRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 2 },
@@ -205,4 +274,9 @@ const styles = StyleSheet.create({
   emptyIcon: { fontSize: 48, marginBottom: 12 },
   emptyTitle: { fontSize: 18, fontWeight: '700', color: Colors.textDark, marginBottom: 4 },
   emptyText: { fontSize: 14, color: Colors.textLight, textAlign: 'center' },
+  loadingText: { marginTop: 12, fontSize: 14, color: Colors.textLight },
+  footerLoader: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 16, gap: 8 },
+  footerText: { fontSize: 13, color: Colors.textLight },
+  loadMoreButton: { alignItems: 'center', paddingVertical: 14 },
+  loadMoreText: { fontSize: 14, fontWeight: '600', color: Colors.primary },
 });

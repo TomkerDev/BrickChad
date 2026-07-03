@@ -273,6 +273,10 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
         onEndReached={loadMore}
         onEndReachedThreshold={0.5}
+        initialNumToRender={5}
+        maxToRenderPerBatch={7}
+        windowSize={5}
+        removeClippedSubviews={true}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
@@ -286,6 +290,10 @@ export default function HomeScreen() {
             <View style={styles.footerLoader}>
               <ActivityIndicator size="small" color={Colors.primary} />
               <Text style={styles.footerText}>Chargement...</Text>
+            </View>
+          ) : !hasMore && annonces.length > 0 ? (
+            <View style={styles.footerEnd}>
+              <Text style={styles.footerEndText}>Toutes les annonces sont chargées</Text>
             </View>
           ) : null
         }
@@ -372,4 +380,6 @@ const styles = StyleSheet.create({
   emptyMessage: { fontSize: 14, color: Colors.textLight, textAlign: 'center', lineHeight: 20 },
   footerLoader: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', paddingVertical: 16, gap: 8 },
   footerText: { fontSize: 13, color: Colors.textLight },
+  footerEnd: { paddingVertical: 16, alignItems: 'center' },
+  footerEndText: { fontSize: 13, color: Colors.textLight },
 });
